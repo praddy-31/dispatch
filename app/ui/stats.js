@@ -275,14 +275,14 @@
   function draw() {
     const pane = $("stats");
     if (problem) {
-      pane.replaceChildren(el("div", { class: "settings-body" }, el("p", { class: "empty", text: `Couldn't build the stats: ${problem}` })));
+      pane.replaceChildren(el("div", { class: "stats-pad" }, el("p", { class: "empty", text: `Couldn't build the stats: ${problem}` })));
       return;
     }
     if (!data) { pane.replaceChildren(); return; }
     const switcher = el("div", { class: "stats-range", role: "group", "aria-label": "Range" },
       ...RANGES.map(([id, label]) => el("button", { class: "chip", "aria-pressed": String(id === range), onclick: () => setRange(id) }, label)));
     const top = pane.scrollTop;
-    pane.replaceChildren(el("div", { class: "settings-body stats-body" },
+    pane.replaceChildren(el("div", { class: "stats-pad stats-body" },
       el("div", { class: "stats-head" },
         el("span", { class: "stats-when", text: `${short(data.start)} – today` }),
         switcher),

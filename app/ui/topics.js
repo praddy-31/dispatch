@@ -122,9 +122,9 @@
     const have = new Set(P.draft.research.map((t) => t.name));
     return [
       el("h2", { text: "Add a research topic" }),
-      el("p", { class: "field" }, el("small", {
+      el("p", { class: "pfield" }, el("small", {
         text: "Pick a group to start from: its arXiv categories come switched on, and you can fine-tune them next." })),
-      el("div", { class: "menu" },
+      el("div", { class: "cmd-menu" },
         el("button", { onclick: () => change(() => addResearch(null)) }, "Empty topic",
           el("span", { class: "sub", text: "add categories yourself" })),
         ...S.catalogue.groups.map((g) => el("button", {
@@ -135,11 +135,11 @@
 
   function keywordFields(t) {
     return [
-      el("label", { class: "field" },
+      el("label", { class: "pfield" },
         el("span", { text: "Include: show only items that mention one of these (comma-separated)" }),
         el("input", { class: "text", value: words(t.include), placeholder: "e.g. adiabatic, quantum dot",
           oninput: (e) => typed(() => { t.include = list(e.target.value); }) })),
-      el("label", { class: "field" },
+      el("label", { class: "pfield" },
         el("span", { text: "Exclude: hide items that mention any of these" }),
         el("input", { class: "text", value: words(t.exclude), placeholder: "e.g. optical fibre",
           oninput: (e) => typed(() => { t.exclude = list(e.target.value); }) })),
@@ -150,7 +150,7 @@
     return el("div", { class: "title-row" },
       el("input", { class: "text", value: t.name, "aria-label": "Topic name",
         oninput: (e) => typed(() => { t.name = e.target.value; drawList(); }) }),
-      el("label", { class: "field", style: "margin:0; display:flex; gap:8px; align-items:center" },
+      el("label", { class: "pfield", style: "margin:0; display:flex; gap:8px; align-items:center" },
         el("input", { type: "checkbox", class: "switch", checked: t.enabled,
           onchange: (e) => change(() => { t.enabled = e.target.checked; }) }),
         el("span", { text: t.enabled ? "On" : "Off" })),
@@ -230,7 +230,7 @@
       el("div", { class: "feeds" }, ...feeds),
       el("div", { class: "addrow" }, el("button", { class: "btn", onclick: () => change(() => {
         t.sources.push({ name: "", url: "", enabled: true });
-      }) }, "+ Add feed"), el("small", { class: "field", style: "margin:0;align-self:center",
+      }) }, "+ Add feed"), el("small", { class: "pfield", style: "margin:0;align-self:center",
         text: "Tip: try the site's address with /feed, /rss or /rss.xml, then press Test." })),
       el("h2", { text: "Keywords" }),
       ...keywordFields(t),

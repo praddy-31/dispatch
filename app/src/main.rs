@@ -14,6 +14,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod data;
+mod fonts;
 mod glass;
 mod health;
 mod hotkey;
@@ -1383,6 +1384,7 @@ fn main() {
             status,
             refresh_now,
             current_theme,
+            fonts::font_families,
             open_link,
             set_read,
             mark_all_read,

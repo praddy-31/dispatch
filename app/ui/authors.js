@@ -122,7 +122,7 @@
       co.length ? el("h3", { text: "Often writes with" }) : null,
       co.length ? el("div", { class: "chips-wrap" }, ...co) : null,
       el("h3", { text: "Papers" }),
-      n ? el("div", { class: "menu" }, ...papers)
+      n ? el("div", { class: "cmd-menu" }, ...papers)
         : el("div", { class: "none", text: "None in Dispatch yet. “Search arXiv” fetches their recent papers." }),
     ];
   }

@@ -557,12 +557,14 @@ D.clearPicked = function clearPicked() {
 };
 
 let toastTimer = null;
-/// A short message above the strip; `undo` adds an Undo button.
-D.toast = function toast(text, undo = null) {
+/// A short message at the bottom right; `undo` adds an Undo button, `hint` a quieter
+/// second part that teaches the next shortcut ("⌘Z undoes it").
+D.toast = function toast(text, undo = null, hint = null) {
   clearTimeout(toastTimer);
   const t = $("toast");
   // replaceChildren would show a null as the text "null", so leave it out.
   t.replaceChildren(el("span", { text }),
+    ...(hint ? [el("span", { class: "t2", text: `· ${hint}` })] : []),
     ...(undo ? [el("button", { onclick: () => { t.hidden = true; undo(); } }, "Undo")] : []));
   t.hidden = false;
   toastTimer = setTimeout(() => { t.hidden = true; }, undo ? 8000 : 4000);
@@ -979,9 +981,7 @@ function markOpened(key, opened) {
 // ---- drawing (every visible state is derived from S here) ----------------
 
 D.draw = function draw() {
-  for (const b of document.querySelectorAll(".sections button")) {
-    b.setAttribute("aria-selected", String(b.dataset.section === S.view));
-  }
+  syncTabs();
   const reading = D.reading();
   const triage = !!D.triage?.active;
   $("reader").hidden = !reading || triage;
@@ -1014,12 +1014,21 @@ function sectionTopics() {
   return S.topics[section].filter((t) => t.enabled);
 }
 
+/// The tab bar follows S.view (a view can refuse to change, e.g. Topics with unsaved edits).
+function syncTabs() {
+  const tabs = [...document.querySelectorAll("#tabbar .tab")];
+  const i = tabs.findIndex((t) => t.dataset.section === S.view);
+  if (D.tabs) D.tabs.select(i, { silent: true });
+  else tabs.forEach((t, k) => { t.setAttribute("aria-selected", String(k === i)); t.tabIndex = k === i ? 0 : -1; });
+}
+
 function drawCounts() {
   for (const section of ["research", "news"]) {
     const n = S.unread[section]?.[""] ?? 0;
-    $(`count-${section}`).textContent = n ? String(n) : "";
+    $(`count-${section}`).textContent = n ? (n > 99 ? "99+" : String(n)) : "";
   }
-  $("count-saved").textContent = S.savedCount ? String(S.savedCount) : "";
+  $("count-saved").textContent = S.savedCount ? (S.savedCount > 99 ? "99+" : String(S.savedCount)) : "";
+  D.tabs?.refresh();
 }
 
 /// Fades whichever end of the chip row is cut off, and keeps the pressed chip in view.
@@ -1452,9 +1461,9 @@ function drawPreview() {
       research && (r.pdf || r.key.startsWith("arxiv:")) ? el("button", { title: S.settings?.pdf_app ? `PDF in ${S.settings.pdf_app.split("/").pop().replace(/\.app$/, "")} (p)` : "PDF (p)", onclick: () => D.openPdf(r) }, "PDF") : button("PDF", r.pdf, "p"),
       r.doi && !r.key.startsWith("doi:") ? button("DOI", `https://doi.org/${r.doi}`, null, false) : null,
       el("button", { onclick: () => D.toggleRead(), title: "u" }, r.read ? "Mark unread" : "Mark read"),
-      el("button", { class: r.saved ? "saved-btn" : "", onclick: () => D.toggleSaved(), title: "s" }, r.saved ? "★ Saved" : "☆ Save"),
+      el("button", { class: r.saved ? "saved-btn" : "", onclick: () => D.toggleSaved(), title: "s" }, ...(r.saved ? [el("span", { "data-icon": "star", class: "btn-icon filled" }), "Saved"] : [el("span", { "data-icon": "star", class: "btn-icon" }), "Save"])),
       el("button", { class: D.isLater(r) ? "saved-btn" : "", onclick: () => D.toggleLater([r.key]), title: "Read later (l)" },
-        D.isLater(r) ? "⏱ On Later" : "⏱ Later")),
+        el("span", { "data-icon": "clock", class: "btn-icon" }), D.isLater(r) ? "On Later" : "Later")),
     research ? null : newsExtras(r),
     r.why?.length ? el("p", { class: "why-line", text: `For you: ${r.why.join(" · ")}` }) : null,
     r.opened ? el("p", { class: "opened-line" }, "Read ✓ (you opened it) · ",
@@ -1614,6 +1623,8 @@ function scholarBox(r) {
 }
 
 function drawFooter() {
+  const busy = !!(S.status?.refreshing || S.status?.backfilling);
+  for (const id of ["research", "news"]) document.querySelector(`#tabbar .tab[data-section="${id}"]`)?.classList.toggle("is-working", busy);
   const s = S.status;
   if (!s) return;
   const failed = s.sources.filter((x) => x.last_error);
@@ -1665,11 +1676,31 @@ D.applyTransparency = function applyTransparency(percent) {
   document.documentElement.style.setProperty("--opacity", `${100 - Math.max(0, Math.min(100, percent || 0))}%`);
 };
 
-function applyTheme(t) {
-  const root = document.documentElement.style;
-  for (const [k, v] of Object.entries(t.colours)) root.setProperty(`--${k}`, v);
-  document.documentElement.style.colorScheme = t.mode;
-}
+// Colours (Palette or built in) and the chosen fonts go through the kit (theme.js).
+const kitTheme = import("./theme.js");
+// One SVG icon set (the kit's icons.js): same shapes in every font, incl. the user's Nerd/mono font.
+D.icon = (name, size = 14) => (window.uidsIcons ? window.uidsIcons.icon(name, { size }) : "");
+D.fillIcons = (root = document) => {
+  if (!window.uidsIcons) return;
+  root.querySelectorAll("[data-icon]").forEach((n) => { if (!n.firstElementChild) n.innerHTML = D.icon(n.dataset.icon, Number(n.dataset.size) || 14); });
+};
+import("./vendor/ui-kit/icons.js").then(() => {
+  D.fillIcons();
+  new MutationObserver(() => D.fillIcons()).observe(document.body, { childList: true, subtree: true });
+});
+const osDark = window.matchMedia("(prefers-color-scheme: dark)");
+let lastTheme = null;
+
+/// `fonts` overrides the saved fonts for a live preview ({ ui, reading, size }).
+D.applyTheme = async function applyTheme(t = lastTheme, fonts = null) {
+  if (!t) return;
+  lastTheme = t;
+  const s = S.settings || {};
+  const f = fonts || { ui: s.ui_font, reading: s.reading_font, size: s.reading_size };
+  (await kitTheme).apply(t, f, osDark.matches);
+};
+const applyTheme = (t) => D.applyTheme(t);
+osDark.addEventListener("change", () => D.applyTheme());
 
 // ---- divider: drag to resize the list, double-click to reset ------------------
 
@@ -1709,9 +1740,17 @@ function applyTheme(t) {
 
 // ---- wiring --------------------------------------------------------------------
 
-for (const b of document.querySelectorAll(".sections button")) {
-  b.addEventListener("click", () => D.showView(b.dataset.section));
-}
+// Section tabs: the kit's behaviour (←/→, Home/End, ⌘1–⌘7, hold ⌘ for the numbers, the
+// overflow ladder). The old keys (1–4, w, ⌘F, ⌘T, ⌘,) stay in keys.js.
+import("./vendor/ui-kit/tabs.js").then(({ tabs }) => {
+  D.tabs = tabs($("tabbar"), {
+    onSelect: (tab) => {
+      if (tab.dataset.section !== S.view) D.showView(tab.dataset.section);
+      syncTabs();
+    },
+  });
+  syncTabs();
+});
 $("refresh").addEventListener("click", () => D.refresh());
 $("sources").addEventListener("click", (e) => { e.stopPropagation(); D.toggleSources(); });
 document.addEventListener("click", (e) => {

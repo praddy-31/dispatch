@@ -24,6 +24,24 @@ pub const MAX_WEEKLY_GOAL: u32 = 500;
 /// hidden cap).
 pub const MAX_TRANSPARENCY: u32 = 100;
 
+/// A font setting that follows the Mac's own font.
+pub const SYSTEM_FONT: &str = "system";
+/// Reading text size limits and default, in px (the font picker's size control).
+pub const MIN_READING_SIZE: f32 = 11.0;
+pub const MAX_READING_SIZE: f32 = 18.0;
+pub const DEFAULT_READING_SIZE: f32 = 15.0;
+
+/// A stored font name: trimmed, at most 200 characters, `system` when empty. A family that
+/// isn't installed is kept (the window falls back to the system font and says so).
+fn font_name(name: &str) -> String {
+    let name: String = name.trim().chars().take(200).collect();
+    if name.is_empty() || name.eq_ignore_ascii_case(SYSTEM_FONT) {
+        SYSTEM_FONT.into()
+    } else {
+        name
+    }
+}
+
 /// The frosted material behind a transparent window, named after Apple's
 /// `NSVisualEffectView` materials. The app maps each to Tauri's window effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -134,6 +152,12 @@ pub struct Settings {
     /// Collection key papers go into through the web API; empty = the library's root.
     pub zotero_collection: String,
     pub zotero_collection_name: String,
+    /// Font of the window's chrome and controls: a family name, or `system` (the Mac's font).
+    pub ui_font: String,
+    /// Font of the article text (titles and abstracts): a family name, or `system`.
+    pub reading_font: String,
+    /// Size of the article text in px, `MIN_READING_SIZE`–`MAX_READING_SIZE`, steps of 0.5.
+    pub reading_size: f32,
 }
 
 impl Default for Settings {
@@ -179,6 +203,9 @@ impl Default for Settings {
             zotero_name: String::new(),
             zotero_collection: String::new(),
             zotero_collection_name: String::new(),
+            ui_font: SYSTEM_FONT.into(),
+            reading_font: SYSTEM_FONT.into(),
+            reading_size: DEFAULT_READING_SIZE,
         }
     }
 }
@@ -263,6 +290,13 @@ impl Settings {
         }
         self.weekly_goal = self.weekly_goal.min(MAX_WEEKLY_GOAL);
         self.later_days = self.later_days.min(365);
+        self.ui_font = font_name(&self.ui_font);
+        self.reading_font = font_name(&self.reading_font);
+        self.reading_size = if self.reading_size.is_finite() {
+            (self.reading_size.clamp(MIN_READING_SIZE, MAX_READING_SIZE) * 2.0).round() / 2.0
+        } else {
+            DEFAULT_READING_SIZE
+        };
         let mut metrics = Vec::new();
         for m in &self.bar_metrics {
             if crate::status::METRICS.iter().any(|(id, _)| id == m) && !metrics.contains(m) {
@@ -404,6 +438,43 @@ pub fn normalise_hotkey(input: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fonts_are_kept_and_sizes_clamped() {
+        let s = Settings::default();
+        assert_eq!(
+            (s.ui_font.as_str(), s.reading_font.as_str()),
+            ("system", "system")
+        );
+        assert_eq!(s.reading_size, DEFAULT_READING_SIZE);
+        // An older settings.json without the font keys gets the defaults.
+        let old = serde_json::from_str::<Settings>(r#"{"news_every_hours": 2}"#).unwrap();
+        assert_eq!(old.reading_font, "system");
+        let s = Settings {
+            ui_font: "  JetBrainsMono Nerd Font ".into(),
+            reading_font: String::new(),
+            reading_size: 15.3,
+            ..Settings::default()
+        }
+        .clamped();
+        assert_eq!(s.ui_font, "JetBrainsMono Nerd Font");
+        assert_eq!(s.reading_font, "system");
+        assert_eq!(s.reading_size, 15.5);
+        let big = Settings {
+            reading_size: 40.0,
+            ..Settings::default()
+        }
+        .clamped();
+        assert_eq!(big.reading_size, MAX_READING_SIZE);
+        let odd = Settings {
+            reading_size: f32::NAN,
+            ui_font: "SYSTEM".into(),
+            ..Settings::default()
+        }
+        .clamped();
+        assert_eq!(odd.reading_size, DEFAULT_READING_SIZE);
+        assert_eq!(odd.ui_font, "system");
+    }
 
     #[test]
     fn hotkeys_like_palettes() {

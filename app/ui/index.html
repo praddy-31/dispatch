@@ -5,22 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dispatch</title>
   <link rel="stylesheet" href="vendor/katex/katex.min.css">
+  <!-- The vendored kit sits in a cascade layer: Dispatch's own rules (style.css) win over it,
+       and the plain element rules in style.css's "base" layer lose to it. -->
+  <style>@layer base, kit; @import url("vendor/ui-kit/components.css") layer(kit);</style>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="top">
-    <nav class="sections" role="tablist">
-      <button role="tab" data-section="research" aria-selected="true">Research <span class="count" id="count-research"></span></button>
-      <button role="tab" data-section="news" aria-selected="false">News <span class="count" id="count-news"></span></button>
-      <button role="tab" data-section="saved" aria-selected="false" title="Saved (3)">Saved <span class="count" id="count-saved"></span></button>
-      <button role="tab" data-section="search" aria-selected="false" title="Search everything (4 or ⌘F)">Search</button>
-      <button role="tab" data-section="stats" aria-selected="false" title="Stats (w)">Stats</button>
-      <button role="tab" data-section="topics" aria-selected="false" title="Topics (⌘T)">Topics</button>
-      <button role="tab" data-section="settings" aria-selected="false" title="Settings (⌘,)">Settings</button>
-    </nav>
+    <div class="tabbar" id="tabbar">
+      <div class="tabs" role="tablist" aria-label="Sections">
+        <button class="tab" role="tab" data-section="research" aria-selected="true" title="Research (1 · ⌘1)"><span class="tab-icon" aria-hidden="true" data-icon="flask-conical"></span><span class="tab-label">Research</span><span class="count unread" id="count-research"></span><span class="tab-spin" aria-hidden="true"></span></button>
+        <button class="tab" role="tab" data-section="news" aria-selected="false" title="News (2 · ⌘2)"><span class="tab-icon" aria-hidden="true" data-icon="newspaper"></span><span class="tab-label">News</span><span class="count unread" id="count-news"></span><span class="tab-spin" aria-hidden="true"></span></button>
+        <button class="tab" role="tab" data-section="saved" aria-selected="false" title="Saved (3 · ⌘3)"><span class="tab-icon" aria-hidden="true" data-icon="star"></span><span class="tab-label">Saved</span><span class="count" id="count-saved"></span><span class="tab-spin" aria-hidden="true"></span></button>
+        <button class="tab" role="tab" data-section="search" aria-selected="false" title="Search (4 or ⌘F · ⌘4)"><span class="tab-icon" aria-hidden="true" data-icon="search"></span><span class="tab-label">Search</span><span class="tab-spin" aria-hidden="true"></span></button>
+        <button class="tab" role="tab" data-section="stats" aria-selected="false" title="Stats (w · ⌘5)"><span class="tab-icon" aria-hidden="true" data-icon="chart-column"></span><span class="tab-label">Stats</span><span class="tab-spin" aria-hidden="true"></span></button>
+        <button class="tab" role="tab" data-section="topics" aria-selected="false" title="Topics (⌘T · ⌘6)"><span class="tab-icon" aria-hidden="true" data-icon="hash"></span><span class="tab-label">Topics</span><span class="tab-spin" aria-hidden="true"></span></button>
+        <button class="tab" role="tab" data-section="settings" aria-selected="false" title="Settings (⌘, · ⌘7)"><span class="tab-icon" aria-hidden="true" data-icon="settings"></span><span class="tab-label">Settings</span><span class="tab-spin" aria-hidden="true"></span></button>
+      </div>
+      <button class="tab-more" type="button" aria-haspopup="menu" aria-expanded="false">More</button>
+    </div>
     <div class="chips" id="chips"></div>
     <input id="query" class="query" type="search" placeholder="Search everything…" autocomplete="off" spellcheck="false" hidden>
-    <input id="addbox" class="query" type="text" placeholder="Add a paper: arXiv link, id or DOI (⌘N)" autocomplete="off" spellcheck="false" hidden>
+    <input id="addbox" class="query" type="text" placeholder="Add paper: arXiv or DOI (⌘N)" title="Add a paper: arXiv link, arXiv id or DOI (⌘N)" autocomplete="off" spellcheck="false" hidden>
   </header>
 
   <main class="split" id="reader">
@@ -51,7 +57,7 @@
     </div>
   </footer>
 
-  <div class="toast" id="toast" hidden></div>
+  <div class="toasts"><div class="toast" id="toast" role="status" hidden></div></div>
   <div class="overlay" id="overlay" hidden></div>
   <div class="popover" id="source-pop" hidden></div>
 

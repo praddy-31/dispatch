@@ -54,7 +54,7 @@
     { id: "topics", name: "Edit topics", key: "⌘T", group: "Go to", when: () => true, run: () => D.showView("topics") },
     { id: "settings", name: "Settings", key: "⌘,", group: "Go to", when: () => true, run: () => D.showView("settings") },
     { id: "following", name: "Followed authors, keywords and alerts", key: "", group: "Go to", when: () => true,
-      run: () => { D.showView("settings"); setTimeout(() => document.getElementById("following")?.scrollIntoView(), 80); } },
+      run: () => { D.showView("settings"); D.settingsView.show("notifications"); } },
     { id: "foryou", name: "Sort Research: newest ↔ for you", key: "", group: "Reading", when: () => S.view === "research", run: () => D.toggleForYou() },
     { id: "suggested", name: "Suggested: the past week's best papers you haven't opened", key: "", group: "Go to", when: () => true, run: () => D.showSuggested() },
     { id: "missed", name: "What you missed last week", key: "", group: "Go to", when: () => true, run: () => D.showMissed() },
@@ -69,9 +69,13 @@
     { id: "palette", name: "Command palette", key: "⌘K", group: "App", when: () => true, run: () => openPalette() },
     { id: "help", name: "All shortcuts", key: "?", group: "App", when: () => true, run: () => openHelp() },
     { id: "guide", name: "Guide: how each feature works", key: "", group: "App", when: () => true, run: () => D.guide.open() },
+    { id: "settings-search", name: "Search settings", key: "/", group: "Settings", when: () => S.view === "settings", run: () => D.settingsView.focusSearch() },
+    { id: "settings-undo", name: "Undo the last settings change", key: "⌘Z", group: "Settings", when: () => S.view === "settings", run: () => D.settingsView.undo() },
     { id: "savetopics", name: "Save topics", key: "⌘S", group: "Topics", when: () => S.view === "topics" && D.picker.dirty(), run: () => D.picker.save() },
   ];
-  const byKey = new Map(ACTIONS.filter((a) => a.key.length === 1).map((a) => [a.key, a]));
+  // One key can serve several places (`/`: search here, or search Settings): the first
+  // action that applies right now wins.
+  const byKey = { get: (key) => ACTIONS.find((a) => a.key === key && a.when()) ?? ACTIONS.find((a) => a.key === key) };
 
   // ---- the strip ------------------------------------------------------------
 
@@ -94,7 +98,9 @@
     else if (mode === "query") parts = [item("↵", "to the results"), item("esc", "clear")];
     else if (mode === "typing" && document.activeElement === $("addbox")) parts = [item("⏎", "add the paper"), item("esc", "leave the field")];
     else if (mode === "typing") parts = [item("⌘S", "save"), item("esc", "leave the field")];
-    else if (S.view === "settings" || S.view === "stats") {
+    else if (S.view === "settings") {
+      parts = [item("/", "search settings"), item("⌘Z", "undo"), item("⌘K", "commands"), item("?", "all shortcuts")];
+    } else if (S.view === "stats") {
       parts = [item("1", "Research"), item("2", "News"), item("⌘T", "topics"), item("⌘K", "commands")];
     } else if (S.view === "topics") {
       parts = [D.picker.dirty() ? item("⌘S", "save") : null, item("1", "Research"), item("2", "News"), item("⌘K", "commands"), item("?", "all")];
@@ -131,7 +137,7 @@
     let choice = 0;
     let shown = [];
     const input = el("input", { placeholder: "Type a command or a topic…", spellcheck: "false", autocomplete: "off" });
-    const menu = el("div", { class: "menu" });
+    const menu = el("div", { class: "cmd-menu" });
 
     // Actions plus "Topic: …" entries for jumping straight to a topic.
     const entries = () => {
@@ -198,11 +204,15 @@
         : el("span", { class: "sub", text: "⌘K only" }));
       rows.push(el("span", { text: a.name }));
     }
+    rows.push(el("h3", { text: "Tabs" }));
+    rows.push(el("span", {}, el("kbd", { text: "⌘1" }), " – ", el("kbd", { text: "⌘7" })), el("span", { text: "Go to that tab (hold ⌘ to see the numbers)" }));
+    rows.push(el("span", {}, el("kbd", { text: "←" }), " ", el("kbd", { text: "→" })), el("span", { text: "Next or previous tab, when the tab bar has the focus" }));
+    rows.push(el("span", {}, el("kbd", { text: "⌃Tab" })), el("span", { text: "Next tab (⌃⇧Tab: previous)" }));
     rows.push(el("h3", { text: "Mouse" }));
     rows.push(el("span", { text: "Divider" }), el("span", { text: "Drag to resize the list; double-click to reset" }));
     rows.push(el("span", { text: "Double-click" }), el("span", { text: "Open an item in the browser" }));
     rows.push(el("span", { text: "⌘-click / ⇧-click" }), el("span", { text: "Add to the selection / select a range; esc clears it" }));
-    $("overlay").replaceChildren(el("div", { class: "sheet", onclick: (e) => e.stopPropagation() }, el("div", { class: "help" }, ...rows)));
+    $("overlay").replaceChildren(el("div", { class: "sheet", onclick: (e) => e.stopPropagation() }, el("div", { class: "keysheet" }, ...rows)));
     $("overlay").hidden = false;
     setMode("helpsheet");
   }
@@ -223,8 +233,17 @@
     if (isField(e.target) && $("overlay").hidden) setMode("list");
   });
 
+  // The tab bar's ⌘1–⌘7 (kit, on window) must not switch tabs under ⌘K, the ? sheet or the
+  // Guide: this capture listener runs first and stops it there.
+  window.addEventListener("keydown", (e) => {
+    if (e.metaKey && /^[1-9]$/.test(e.key) && !$("overlay").hidden) e.stopPropagation();
+  }, true);
+
   document.addEventListener("keydown", (e) => {
     const cmd = e.metaKey || e.ctrlKey;
+    if (cmd && !e.shiftKey && e.key.toLowerCase() === "z" && S.view === "settings" && !isField(e.target) && $("overlay").hidden) {
+      e.preventDefault(); D.settingsView.undo(); return;
+    }
     if (cmd && e.key.toLowerCase() === "k") { e.preventDefault(); $("overlay").hidden ? openPalette() : closeOverlay(); return; }
     if (cmd && e.key.toLowerCase() === "a" && !isField(e.target) && $("overlay").hidden) {
       e.preventDefault();
@@ -254,6 +273,9 @@
     }
     if (isField(t)) { if (e.key === "Escape") t.blur(); return; }
     if (cmd || e.altKey) return;
+    // Enter or space on a focused tab is the tab's own (it is a button); arrows belong to the
+    // tab bar there too.
+    if (t.closest?.("[role=tablist]") && ["Enter", " ", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
 
     if (e.key === "Escape") { if (!D.clearPicked()) D.toggleSources(false); return; }
     let action = byKey.get(e.key);

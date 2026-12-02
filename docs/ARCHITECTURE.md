@@ -6,15 +6,16 @@ modules change.
 ## Layers
 
 ```
-app/ui/  (plain JS, HTML, CSS, vendored KaTeX; no build step)
+app/ui/  (plain JS, HTML, CSS, vendored KaTeX and UI kit; no build step)
    │  app.js reader · topics.js picker · settings.js · keys.js shortcuts · guide.js ·
-   │  authors.js · triage.js · stats.js
+   │  authors.js · triage.js · stats.js · theme.js colours and fonts (vendor/ui-kit)
    │  invoke(...) → Tauri commands; events back: refreshing, refreshed, topics, settings,
    │  synced, theme, show-view, open-item
 app/src/  (Tauri 2 shell)
    ├── main.rs      commands, window + Dock policy, scheduler thread (60 s), theme (2 s), sync (20 s)
    ├── tray.rs      menu-bar menu built from `Companion`, rebuilt on change; icon states
    ├── hotkey.rs    the global shortcut (⌃⌥S by default)
+   ├── fonts.rs     installed font families (Core Text) for Settings' font pickers
    ├── glass.rs     window look: opaque, a frosted material, or a blur radius
    ├── data.rs      backups, Send to Zotero, Keychain, `dispatch://` links, Semantic Scholar keys
    ├── workflow.rs  live `.bib` and notes export thread, PDF hand-off, deadlines
@@ -103,7 +104,7 @@ papers added by DOI `doi:<doi>`, news `news:<link>`.
 |---|---|
 | `dispatch.sqlite` (+ `-wal`, `-shm`) | items (with first seen, read, opened and "read later" times), topics per item, source status, a fetch log (newest 2000), cached citations, user data (saved, note, tags, each with a change time for sync), meta (refresh clocks, backfill state, stats reset), and the FTS5 `search` table kept current by triggers. Schema version in SQLite's `user_version` (now 7), migrated forward on open |
 | `topics.json` | the user's topics, follows, pinned searches and mutes; seeded once, never replaced if broken |
-| `settings.json` | intervals, look, workflow folders, menu bar, notifications (defaults if missing or broken) |
+| `settings.json` | intervals, look, fonts, workflow folders, menu bar, notifications (defaults if missing or broken) |
 | `backups/<date_time>/` | daily backups: a `VACUUM INTO` copy of the database plus the two JSON files; newest 5 kept |
 | `sync-conflicts/` | iCloud conflict copies after they were merged (kept) |
 | iCloud Drive `Dispatch/dispatch-sync.json` | only with sync on: topics, saved items, notes, tags, read state (60 days) |
@@ -155,7 +156,13 @@ changed → move conflict copies to `sync-conflicts/`.
   abstracts afterwards.
 - **Picker** (`topics.js`): edits a draft; typing updates the draft without redrawing (keeps
   focus), structural edits redraw; Save writes `topics.json` through `save_topics`.
-- **Settings** (`settings.js`): each control saves at once; `save_settings` clamps and writes.
+- **Settings** (`settings.js`): pages of cards with a search box (`/`); each control saves at
+  once (`save_settings` clamps and writes) and a toast offers Undo (⌘Z). Font pickers list the
+  installed families (`font_families`) and apply at once.
+- **Look** (`theme.js`): Palette's colours (or the built-in theme) are the seed for the
+  vendored kit (`vendor/ui-kit/derive.js`), which derives every surface, text tier and state
+  as CSS variables; the kit's components (`components.css`) sit in a cascade layer under
+  Dispatch's own `style.css`. The section tabs use the kit's `tabs.js` (keys, overflow).
 - **Keys** (`keys.js`): one `ACTIONS` table (id, key, group, `when`, `run`) feeds the key
   handler, the shortcut strip, ⌘K and the `?` sheet.
 - **Window and Dock:** the menu-bar icon is always there; `LSUIElement` makes Dispatch start

@@ -1,5 +1,11 @@
 // Settings (the Settings tab, or ⌘,). Each change saves at once, as in macOS's own settings
 // windows: the app clamps the values, writes settings.json and adds or removes the login item.
+//
+// Layout (the vendored kit's settings screen): a nav of pages on the left (an icon rail in a
+// narrow window), the page's cards of rows on the right, a search box that filters rows on
+// every page (`/`; ⌘F stays the archive's Search), a toast after each change with Undo (⌘Z).
+// Fonts: pickers for the interface and reading fonts (installed families from the app) and the
+// reading size; choosing applies at once.
 "use strict";
 
 (function () {
@@ -9,20 +15,46 @@
   let storage = null; // { bytes, research, news, oldest }
   let exports = {}; // { bib, bib_ok, notes, notes_ok }
   let pdfApps = []; // known PDF apps installed on this Mac
+  let families = null; // installed font families [{ name, mono }], asked once
+  let page = "general"; // the page shown
+  let query = ""; // the settings search
+  const undoStack = []; // settings before each change, newest last (⌘Z)
 
   async function load() {
     [view, storage, exports, pdfApps] = await Promise.all([invoke("get_settings"), invoke("storage_info").catch(() => null),
       invoke("export_status").catch(() => ({})), invoke("pdf_apps").catch(() => [])]);
     S.settings = view.settings;
     D.applyLook(view.look);
+    D.applyTheme?.();
   }
 
-  async function save(change) {
-    const next = { ...view.settings, ...change };
+  // What a toast calls each setting ("Saved reading font").
+  const NAMES = {
+    news_every_hours: "news refresh", arxiv_every_days: "arXiv refresh", transparency: "transparency", blur: "blur",
+    frost: "frost style", solid_in_background: "solid when not in front", menu_bar_count: "beside the icon",
+    menu_bar_alert: "red dot", status_file: "SketchyBar status", bar_metrics: "the pill", hide_read_after_days: "hide old read papers",
+    dim_earlier: "dim earlier papers", later_days: "Read later", digest_auto: "week digest", weekly_goal: "weekly goal",
+    habit_export: "Habit Tracker link", bib_on: ".bib file", bib_tag: ".bib papers", cite_keys: "citation keys",
+    notes_dir: "notes folder", pdf_app: "PDF app", zotero_collection: "Zotero collection", s2_on: "Semantic Scholar",
+    notify_authors: "notifications", notify_keywords: "notifications", notify_updates: "notifications",
+    icloud_sync: "iCloud sync", launch_at_login: "launch at login", archive_months: "archive limit",
+    ui_font: "interface font", reading_font: "reading font", reading_size: "reading size",
+  };
+
+  async function save(change, { undoing = false } = {}) {
+    const before = view.settings;
+    const next = { ...before, ...change };
     try {
       view = await invoke("save_settings", { settings: next });
       S.settings = view.settings;
-      D.toast("Saved");
+      D.applyTheme?.();
+      const name = NAMES[Object.keys(change)[0]];
+      if (undoing) D.toast(`Undid the change to ${name || "settings"}`);
+      else {
+        undoStack.push(before);
+        if (undoStack.length > 30) undoStack.shift();
+        D.toast(name ? `Saved ${name}` : "Saved", () => undo(), "⌘Z undoes it");
+      }
     } catch (e) {
       D.toast(`Couldn't save: ${e}`);
     }
@@ -30,16 +62,42 @@
     D.loadStatus();
   }
 
+  /// ⌘Z (or the toast's Undo): puts back the settings from before the last change.
+  async function undo() {
+    const before = undoStack.pop();
+    if (!before) { D.toast("Nothing to undo in Settings"); return; }
+    const changed = Object.keys(before).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(view.settings[k]));
+    if (!changed.length) { undo(); return; }
+    await save(Object.fromEntries(changed.map((k) => [k, before[k]])), { undoing: true });
+  }
+
   function select(value, options, onchange) {
-    return el("select", { class: "text", onchange: (e) => onchange(Number(e.target.value)) },
+    return el("select", { class: "field", onchange: (e) => onchange(Number(e.target.value)) },
       ...options.map(([v, label]) => el("option", { value: String(v), selected: v === value }, label)));
   }
 
+  /// One setting: title and help on the left, the control on the right (kit `.setting`).
+  /// Help longer than about two lines is clamped; clicking it or focusing the row shows it all.
   function row(title, hint, control) {
+    const long = (hint instanceof Node ? hint.textContent : hint || "").length > 120;
+    const help = !hint ? null : el("span", {
+      class: "setting-help" + (long ? " clamp" : ""),
+      title: long ? "Click to show it all" : null,
+      onclick: long ? (e) => e.currentTarget.toggleAttribute("open") : null,
+    }, hint instanceof Node ? hint : String(hint));
+    const ctl = control ? el("span", { class: "setting-control" }, ...[control].flat()) : null;
+    // The title is the controls' name for screen readers: a switch or menu alone says only "checkbox, on".
+    ctl?.querySelectorAll("input:not([aria-label]), select:not([aria-label]), textarea:not([aria-label])")
+      .forEach((c) => c.setAttribute("aria-label", title));
     return el("div", { class: "setting" },
-      el("div", {}, el("div", { class: "stitle", text: title }),
-        hint instanceof Node ? el("small", {}, hint) : hint ? el("small", { text: hint }) : null),
-      control);
+      el("span", { class: "setting-text" }, el("span", { class: "setting-title", text: title }), help), ctl);
+  }
+
+  /// A titled card of rows (kit `.card-title` + `.card`); nulls are left out.
+  function card(title, ...rows) {
+    const kids = rows.flat().filter(Boolean);
+    if (!kids.length) return null;
+    return [el("div", { class: "card-title", text: title }), el("div", { class: "card" }, ...kids)];
   }
 
   function toggle(checked, onchange, disabled = false) {
@@ -79,7 +137,7 @@
       row("Frost style", look.material === null
         ? "Palette chose clear glass: see-through with no blur."
         : "Apple's frosted materials, used when Blur is 0 (or if the blur ever stops working). Shows when Transparency is above 0.",
-        el("select", { class: "text", disabled: look.material === null || (look.blur > 0 && !view.blur_problem), onchange: (e) => save({ frost: e.target.value }) },
+        el("select", { class: "field", disabled: look.material === null || (look.blur > 0 && !view.blur_problem), onchange: (e) => save({ frost: e.target.value }) },
           ...[["window", "Window: light blur"], ["sidebar", "Sidebar: more colour through"], ["popover", "Pop-over: milky"], ["hud", "HUD: heaviest, dark"]]
             .map(([v, label]) => el("option", { value: v, selected: v === s.frost }, label)))),
       row("Solid when not in front",
@@ -108,8 +166,6 @@
 
   function linkRows() {
     return [
-      el("h2", { text: "Links" }),
-      el("p", { class: "about tight", text: "Links that open Dispatch from anywhere: Raycast, Shortcuts (Open URLs), SketchyBar, a note, or Terminal with open \"…\". Copy one and change the words or id. A paper's own link is in its preview (Copy link) and ⌘K." }),
       ...LINKS.map(([link, what]) => row(what, link, el("div", { class: "row-tools" },
         el("button", { class: "btn", title: "Copy the link", onclick: () => copy(link, "the link") }, "Copy"),
         el("button", { class: "btn", title: "For Terminal or a shell script", onclick: () => copy(`open "${link}"`, "the Terminal command") }, "Copy for Terminal")))),
@@ -163,7 +219,6 @@
     const tags = view.tags || [];
     const off = (key) => el("button", { class: "btn", onclick: () => save({ [key]: "" }) }, "Turn off");
     return [
-      el("h2", { text: "Research workflow" }),
       row("Dispatch documents",
         el("span", {}, s.docs_dir
           ? `${s.docs_dir}: your .bib file and downloaded PDFs. Move… takes Dispatch's files there with it (nothing else in the folder is touched).`
@@ -178,11 +233,11 @@
           status(s.bib_on && s.docs_dir && exports.bib, exports.bib_ok)),
         toggle(s.bib_on, (v) => save({ bib_on: v }), !s.docs_dir)),
       s.bib_on && s.docs_dir ? row("Papers in it", "Every saved paper, or only those with one tag.",
-        el("select", { class: "text", onchange: (e) => save({ bib_tag: e.target.value }) },
+        el("select", { class: "field", onchange: (e) => save({ bib_tag: e.target.value }) },
           el("option", { value: "", selected: !s.bib_tag }, "All saved papers"),
           ...tags.map((t) => el("option", { value: t, selected: t === s.bib_tag }, `Tag: ${t}`)))) : null,
       row("Citation keys", "Used in the .bib file and when copying \\cite{…} (c) or a \\bibitem (⌘K).",
-        el("select", { class: "text", onchange: (e) => save({ cite_keys: e.target.value }) },
+        el("select", { class: "field", onchange: (e) => save({ cite_keys: e.target.value }) },
           ...[["author", "smith2024adiabatic"], ["arxiv", "2410.01234 (arXiv id)"]]
             .map(([v, label]) => el("option", { value: v, selected: v === s.cite_keys }, label)))),
       row("Notes folder (Obsidian)",
@@ -198,9 +253,8 @@
         : "This week's notes as one Markdown file, copied for pasting anywhere.",
         el("button", { class: "btn", onclick: readingLog }, "This week's log")),
       row("PDF app", `Where p opens a paper's PDF. The browser shows it online; an app needs the file on disk, so Dispatch downloads it once (2024 Smith - Title.pdf) into ${s.docs_dir ? "Dispatch documents" : "Downloads"} and opens it from there. d always downloads.`,
-        el("select", { class: "text", onchange: (e) => choosePdfApp(e.target.value, e.target) },
+        el("select", { class: "field", onchange: (e) => choosePdfApp(e.target.value, e.target) },
           ...pdfAppOptions(s.pdf_app).map(([v, label]) => el("option", { value: v, selected: v === s.pdf_app }, label)))),
-      ...zoteroRows(s),
       row("Deadlines", "Conferences and journals, in deadlines.json: shown in the menu bar and in Stats (the next 90 days).",
         el("button", { class: "btn", onclick: () => invoke("edit_deadlines").catch((e) => D.toast(`${e}`)) }, "Edit deadlines…")),
     ];
@@ -241,8 +295,8 @@
   function newsRows() {
     const now = Date.now();
     const mutes = (S.topics?.mute || []).filter((m) => !m.until || new Date(m.until) > now);
-    const word = el("input", { class: "text", placeholder: "A word or phrase, e.g. crypto", autocomplete: "off", spellcheck: "false" });
-    const span = el("select", { class: "text small" },
+    const word = el("input", { class: "field", placeholder: "A word or phrase, e.g. crypto", autocomplete: "off", spellcheck: "false" });
+    const span = el("select", { class: "field" },
       ...[["1d", "for a day"], ["7d", "for a week"], ["30d", "for a month"], ["", "until I unmute it"]].map(([v, l]) => el("option", { value: v }, l)));
     span.value = "7d";
     const add = async () => {
@@ -254,7 +308,6 @@
     word.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
     const until = (m) => (m.until ? `until ${new Date(m.until).toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : "until you unmute it");
     return [
-      el("h2", { text: "News" }),
       row("Mute a word", "News stories with this word or phrase in the title are hidden and marked read (whole words, any case). A source is muted from its story's preview.",
         el("div", { class: "row-tools" }, word, span, el("button", { class: "btn", onclick: add }, "Mute"))),
       ...mutes.map((m) => row(m.kind === "source" ? `Source: ${m.label || m.value}` : `Word: ${m.label || m.value}`, `Muted ${until(m)}.`,
@@ -265,15 +318,14 @@
   // ---- discovery: Semantic Scholar ----
 
   function discoveryRows(s) {
-    const head = el("h2", { text: "Discovery" });
     const on = s.s2_on || s.s2_connected;
-    const rows = [head, row("Semantic Scholar",
+    const rows = [row("Semantic Scholar",
       el("span", {}, "Similar papers, references and who cites a paper, in its preview when you ask (nothing is fetched until you click). Dispatch sends only the paper's arXiv id or DOI, to api.semanticscholar.org. Free, no account needed.",
         on && !s.s2_connected ? el("span", { class: "warn-text", text: " ⚠ Without a key it's often busy: a list can take a minute, or fail with \u201cbusy, try again\u201d." }) : null),
       toggle(on, (v) => save({ s2_on: v })))];
     if (!on) return rows;
     if (!s.s2_connected) {
-      const input = el("input", { type: "password", class: "text", placeholder: "API key (optional)", autocomplete: "off", spellcheck: "false",
+      const input = el("input", { type: "password", class: "field", placeholder: "API key (optional)", autocomplete: "off", spellcheck: "false",
         onkeydown: (e) => { if (e.key === "Enter") s2Connect(input); } });
       rows.push(row("API key (optional)",
         el("span", {}, "Without a key, Dispatch shares Semantic Scholar's public limit with everyone else. A personal key (",
@@ -308,7 +360,7 @@
 
   function zoteroRows(s) {
     if (!s.zotero_user) {
-      const input = el("input", { type: "password", class: "text", placeholder: "API key from zotero.org", autocomplete: "off", spellcheck: "false",
+      const input = el("input", { type: "password", class: "field", placeholder: "API key from zotero.org", autocomplete: "off", spellcheck: "false",
         onkeydown: (e) => { if (e.key === "Enter") zoteroConnect(input); } });
       return [row("Zotero online",
         el("span", {}, "For Send to Zotero when the Zotero app isn't open. Make a key with \"Allow library access\" and \"Allow write access\" ",
@@ -322,7 +374,7 @@
       row("Zotero online", `Connected as ${s.zotero_name || s.zotero_user}. Send to Zotero uses the Zotero app when it's open, otherwise this.`,
         el("button", { class: "btn", onclick: zoteroDisconnect }, "Disconnect")),
       row("Collection", collections === null ? "Loading your collections…" : "Where papers sent online go.",
-        el("select", { class: "text", onchange: (e) => {
+        el("select", { class: "field", onchange: (e) => {
           const c = list.find((x) => x.key === e.target.value);
           save({ zotero_collection: c?.key ?? "", zotero_collection_name: c?.path ?? "" });
         } },
@@ -375,7 +427,7 @@
           el("button", { class: "btn", onclick: backupNow }, "Back up now"),
           el("button", { class: "btn", title: "Write a backup folder somewhere you choose (kept until you delete it)", onclick: exportBackup }, "Export…"))),
       list.length ? row("Restore", "Puts back papers, read state, saved items, notes, tags and topics. Settings stay as they are.",
-        el("select", { class: "text", onchange: (e) => { if (e.target.value) restore(e.target.value); e.target.value = ""; } },
+        el("select", { class: "field", onchange: (e) => { if (e.target.value) restore(e.target.value); e.target.value = ""; } },
           el("option", { value: "" }, "Choose a backup…"),
           ...list.map((b) => el("option", { value: b.name }, label(b))))) : null,
     ];
@@ -506,10 +558,9 @@
       ? "Opens Dispatch on Search from any app. Click the keys to change them, then press the new ones."
       : s.hotkey ? `${pretty(s.hotkey)} couldn't be used (another app may have it). Click to choose others.` : "Off.";
     return [
-      el("h2", { text: "Menu bar" }),
       row("Beside the icon", "What Dispatch's menu-bar icon shows. Unread counts only grow, so the others are calmer; "
         + "the dot means new papers since you last opened the window.",
-        el("select", { class: "text", onchange: (e) => save({ menu_bar_count: e.target.value }) },
+        el("select", { class: "field", onchange: (e) => save({ menu_bar_count: e.target.value }) },
           ...[["off", "Nothing"], ["dot", "A dot for new papers"], ["suggested", "Suggested papers left"],
             ["foryou", "Today's papers by people and keywords you follow"], ["goal", "Weekly goal (papers read / goal)"],
             ["later", "On the Read later list"], ["research", "Unread papers"], ["all", "Unread papers and news"]]
@@ -520,7 +571,6 @@
         el("div", { class: "row-tools" }, keyBtn,
           active ? el("button", { class: "btn", onclick: () => setHotkey("") }, "Turn off") : null,
           active !== "ctrl+alt+s" ? el("button", { class: "btn", onclick: () => setHotkey("ctrl+alt+s") }, "Use ⌃⌥S") : null)),
-      ...barRows(s),
     ];
   }
 
@@ -618,25 +668,179 @@
     ];
   }
 
-  function draw() {
-    const pane = $("settings");
-    if (!view) { pane.replaceChildren(); return; }
-    const s = view.settings;
+  // ---- fonts ----
+
+  const SAMPLE = "The quick brown fox · 0123 ½ ∑";
+  const isSystem = (name) => !name || name === "system";
+  /// A family name as CSS wants it, with the kit's system fallbacks.
+  const cssFamily = (name) => (isSystem(name) ? "var(--font-ui)" : `"${name.replace(/"/g, "")}", var(--font-ui)`);
+  const missing = (name) => !isSystem(name) && families !== null && !families.some((f) => f.name === name);
+
+  async function loadFamilies() {
+    if (families) return;
+    families = await invoke("font_families").catch(() => []);
+    if (S.view === "settings" && page === "appearance") draw();
+  }
+
+  function fontHelp(name, text) {
+    return el("span", {}, text,
+      missing(name) ? el("span", { class: "warn-text", text: ` ⚠ ${name} isn't installed; using System.` }) : null);
+  }
+
+  function fontButton(role, name) {
+    const label = el("span", { class: "font-name", text: isSystem(name) ? "System (default)" : name });
+    label.style.fontFamily = cssFamily(name);
+    const b = el("button", { class: "btn font-pick", type: "button", "aria-haspopup": "listbox", "aria-expanded": "false",
+      title: "Choose a font (↑↓ to try them, ↵ to keep, Esc to go back)", onclick: (e) => openFontMenu(role, e.currentTarget) }, label);
+    const key = role === "ui" ? "ui_font" : "reading_font";
+    return [b, isSystem(name) ? null : el("button", { class: "btn ghost sm", type: "button", onclick: () => save({ [key]: "system" }) }, "Use System")];
+  }
+
+  function sizeControl(s) {
+    const value = el("span", { class: "range-value", text: `${s.reading_size} px` });
+    const input = el("input", { type: "range", class: "range", min: "11", max: "18", step: "0.5", value: String(s.reading_size),
+      "aria-label": "Reading size" });
+    const fonts = () => ({ ui: s.ui_font, reading: s.reading_font, size: Number(input.value) });
+    input.addEventListener("input", () => { value.textContent = `${input.value} px`; D.applyTheme(undefined, fonts()); });
+    input.addEventListener("change", () => save({ reading_size: Number(input.value) }));
+    return [input, value];
+  }
+
+  function fontRows(s) {
+    loadFamilies();
+    const preview = el("div", { class: "reading-preview", "aria-label": "Reading preview" },
+      el("p", { class: "rp-title", text: "Adiabatic transport in a driven spin chain" }),
+      el("p", { class: "rp-body", text: "We study a chain of N = 64 spins driven at frequency ω and find that the energy absorbed grows as t½ for 0.1 < ω < 2, as in the quick brown fox experiment." }));
+    return [
+      row("Interface font", fontHelp(s.ui_font, "Tabs, lists, buttons and Settings. Sizes stay as the layout sets them."), fontButton("ui", s.ui_font)),
+      row("Reading font", fontHelp(s.reading_font, "Titles and abstracts in the preview, triage and the abstract view (a)."), fontButton("reading", s.reading_font)),
+      row("Reading size", "The abstract's text size; titles grow with it.", sizeControl(s)),
+      preview,
+    ];
+  }
+
+  /// The font menu: search, "System (default)" first, then every installed family drawn in
+  /// itself. ↑/↓ try a font on the window at once, ↵ or a click keeps it, Esc puts the old
+  /// one back.
+  let fontMenu = null;
+  function closeFontMenu(keep = false) {
+    if (!fontMenu) return;
+    const { menu, anchor, onDoc } = fontMenu;
+    fontMenu = null;
+    menu.remove();
+    document.removeEventListener("mousedown", onDoc, true);
+    anchor.setAttribute("aria-expanded", "false");
+    if (!keep) D.applyTheme();
+    if (anchor.isConnected) anchor.focus();
+  }
+
+  function openFontMenu(role, anchor) {
+    if (fontMenu) { closeFontMenu(); return; }
+    const key = role === "ui" ? "ui_font" : "reading_font";
+    const current = view.settings[key];
+    const all = [{ name: "system", mono: false }, ...(families || [])];
+    let shown = all;
+    let active = Math.max(0, all.findIndex((f) => f.name === current));
+    const input = el("input", { class: "field", type: "search", spellcheck: "false", autocomplete: "off",
+      placeholder: `Search ${families ? families.length : ""} installed fonts`, "aria-label": "Search fonts" });
+    const list = el("div", { class: "font-list", role: "listbox", "aria-label": role === "ui" ? "Interface font" : "Reading font" });
+    const menu = el("div", { class: "menu font-menu" },
+      el("div", { class: "search" }, el("span", { class: "icon", text: "⌕" }), input), list);
+    const tryFont = (f) => {
+      const s = view.settings;
+      const fonts = { ui: s.ui_font, reading: s.reading_font, size: s.reading_size };
+      fonts[role] = f.name;
+      D.applyTheme(undefined, fonts);
+    };
+    const choose = (f) => { closeFontMenu(true); if (f.name !== current) save({ [key]: f.name }); else D.applyTheme(); };
+    const drawList = () => {
+      const q = input.value.trim().toLowerCase();
+      shown = q ? all.filter((f) => (isSystem(f.name) ? "system (default)" : f.name.toLowerCase()).includes(q)) : all;
+      active = Math.min(active, Math.max(0, shown.length - 1));
+      list.replaceChildren(...(shown.length ? shown.map((f, i) => {
+        const name = el("span", { class: "font-name", text: isSystem(f.name) ? "System (default)" : f.name });
+        const sample = el("span", { class: "font-sample", text: SAMPLE });
+        name.style.fontFamily = sample.style.fontFamily = cssFamily(f.name);
+        const r = el("div", { class: "row", role: "option", "aria-selected": String(i === active),
+          onmousedown: (e) => e.preventDefault(), onclick: () => choose(f) },
+          name, sample, f.mono ? el("span", { class: "mono-tag", text: "mono", title: "Monospaced: every character is as wide as the next" }) : null);
+        if (f.name === current) r.classList.add("is-current");
+        return r;
+      }) : [el("div", { class: "none", text: `No installed font matches “${input.value}”. Esc goes back.` })]));
+      list.children[active]?.scrollIntoView({ block: "nearest" });
+    };
+    input.addEventListener("input", () => { active = 0; drawList(); });
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!shown.length) return;
+        active = (active + (e.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length;
+        drawList();
+        tryFont(shown[active]);
+      } else if (e.key === "Enter") { e.preventDefault(); if (shown[active]) choose(shown[active]); }
+      else if (e.key === "Escape") { e.preventDefault(); closeFontMenu(); }
+      else if (e.key === "Tab") e.preventDefault(); // focus stays in the menu
+    });
+    const onDoc = (e) => { if (!menu.contains(e.target) && e.target !== anchor) closeFontMenu(); };
+    document.addEventListener("mousedown", onDoc, true);
+    $("settings").append(menu);
+    // Below the button, or above it when the window is short; never off the right edge.
+    const r = anchor.getBoundingClientRect();
+    const h = Math.min(420, window.innerHeight * 0.7);
+    const below = window.innerHeight - r.bottom - 8 >= Math.min(h, 240);
+    menu.style.top = below ? `${r.bottom + 4}px` : `${Math.max(8, r.top - 4 - h)}px`;
+    menu.style.left = `${Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+    anchor.setAttribute("aria-expanded", "true");
+    fontMenu = { menu, anchor, onDoc };
+    drawList();
+    input.focus();
+  }
+
+  // ---- a confirm dialog for the danger zone ----
+
+  function confirm(title, body, verb, onYes) {
+    const opener = document.activeElement;
+    let back = null;
+    const close = () => { back.remove(); opener?.focus?.(); };
+    const cancel = el("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel");
+    const yes = el("button", { class: "btn danger", type: "button", onclick: () => { close(); onYes(); } }, verb);
+    const dialog = el("div", { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "confirm-title",
+      onclick: (e) => e.stopPropagation() },
+    el("h2", { id: "confirm-title", text: title }), el("p", { text: body }), el("div", { class: "dialog-actions" }, cancel, yes));
+    back = el("div", { class: "backdrop center", onclick: close }, dialog);
+    back.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      else if (e.key === "Tab") { e.preventDefault(); (document.activeElement === cancel ? yes : cancel).focus(); }
+    });
+    document.body.append(back);
+    cancel.focus(); // ↵ is the safe choice
+  }
+
+  // ---- pages ----
+
+  function refreshRows(s) {
     const hours = [1, 2, 3, 4, 6, 8, 12, 24].map((h) => [h, h === 1 ? "every hour" : `every ${h} hours`]);
     const days = [1, 2, 3, 4, 5, 6, 7].map((d) => [d, d === 1 ? "every day" : `every ${d} days`]);
-    pane.replaceChildren(el("div", { class: "settings-body" },
-      el("h2", { text: "Refresh" }),
+    return [
       row("News", "How often news feeds are fetched while Dispatch runs (at least hourly).",
         select(s.news_every_hours, hours, (v) => save({ news_every_hours: v }))),
       row("arXiv", `At ${new Date(Date.UTC(2026, 0, 5, 5, 30)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} your time (05:30 UTC), just after arXiv publishes. Its feed changes once a day.`,
         select(s.arxiv_every_days, days, (v) => save({ arxiv_every_days: v }))),
+    ];
+  }
 
-      el("h2", { text: "Look" }),
-      ...lookRows(s),
+  function startRows(s) {
+    return [row("Launch at login",
+      view.login_available
+        ? "Starts in the menu bar only (no window) when you log in. Remove it here or in System Settings → General → Login Items."
+        : "Available in the installed app (Applications), not in a development run.",
+      toggle(s.launch_at_login, (v) => save({ launch_at_login: v }), !view.login_available))];
+  }
 
-      ...menuBarRows(s),
-
-      el("h2", { text: "Reading" }),
+  function readingRows(s) {
+    return [
       row("Hide old read papers",
         "Research and News leave out read papers older than this. Saved papers always stay; everything is still in Search.",
         select(s.hide_read_after_days, [[0, "Never"], [3, "after 3 days"], [7, "after a week"], [14, "after 2 weeks"], [30, "after a month"]],
@@ -651,15 +855,11 @@
       row("Week digest on quiet days",
         "When arXiv announced nothing (weekends, holidays), Research opens on the past week by topic, unread first.",
         toggle(s.digest_auto, (v) => save({ digest_auto: v }))),
-      ...statsRows(s),
+    ];
+  }
 
-      ...newsRows(),
-      ...workflowRows(s),
-      ...discoveryRows(s),
-
-      ...(D.authors ? D.authors.settingsSection(row, toggle, s, save) : []),
-
-      el("h2", { text: "Sync" }),
+  function syncRows(s) {
+    return [
       row("Sync with iCloud Drive",
         view.icloud_available
           ? "Your topics, saved items, notes, tags and read state, through one file in iCloud Drive → Dispatch. Turn it on on each Mac. Fetched papers and these settings stay on each Mac."
@@ -667,33 +867,168 @@
         toggle(s.icloud_sync, (v) => save({ icloud_sync: v }), !view.icloud_available)),
       s.icloud_sync ? row("Last sync", syncLine(), el("button", { class: "btn", onclick: syncNow }, "Sync now")) : null,
       s.icloud_sync ? row("Sync check", syncCheck(), null) : null,
+    ];
+  }
 
-      el("h2", { text: "Start-up" }),
-      row("Launch at login",
-        view.login_available
-          ? "Starts in the menu bar only (no window) when you log in. Remove it here or in System Settings → General → Login Items."
-          : "Available in the installed app (Applications), not in a development run.",
-        toggle(s.launch_at_login, (v) => save({ launch_at_login: v }), !view.login_available)),
-
-      ...linkRows(),
-
-      el("h2", { text: "Data" }),
+  function storageRows(s) {
+    return [
       row("Size", storageLine(), null),
       row("Archive limit",
         "Removes items older than this, unless saved, noted or tagged, and gives the space back. Checked once a day.",
-        el("div", { class: "row-tools" },
-          select(s.archive_months, [[0, "Keep everything"], [6, "6 months"], [12, "1 year"], [24, "2 years"]],
-            (v) => save({ archive_months: v })),
-          s.archive_months ? el("button", { class: "btn", onclick: cleanUp }, "Clean up now") : null)),
-      ...backupRows(),
-      ...healthRows(),
+        select(s.archive_months, [[0, "Keep everything"], [6, "6 months"], [12, "1 year"], [24, "2 years"]],
+          (v) => save({ archive_months: v }))),
       row("Folder", view.data_dir,
         el("button", { class: "btn", onclick: () => invoke("reveal_data_folder") }, "Show in Finder")),
-      el("p", { class: "about" },
-        `Dispatch ${view.version}. Everything stays on this Mac: it only contacts the feeds you `
-        + "follow, arXiv, doi.org when you copy a citation, and Zotero or Semantic Scholar if you connected them. "
-        + "Network log (above) lists every host it contacted this week. No accounts, no tracking."),
-    ));
+    ];
+  }
+
+  function dangerRows(s) {
+    const months = s.archive_months;
+    return [
+      months ? row("Clean up now", `Removes items older than ${months} months now (saved, noted and tagged ones stay). It can't be undone; a backup can bring them back.`,
+        el("button", { class: "btn danger", onclick: () => confirm(`Remove items older than ${months} months?`,
+          "Papers and stories older than the archive limit are deleted now, unless saved, noted or tagged. Restore a backup to get them back.",
+          "Remove Old Items", cleanUp) }, "Clean up…")) : null,
+      ...backupRows().slice(1),
+    ];
+  }
+
+  const authorRows = (s) => (D.authors ? D.authors.settingsSection(row, toggle, s, save) : []).filter((n) => n.tagName !== "H2");
+
+  const PAGES = [
+    { id: "general", icon: "⚙", svg: "settings", title: "General", group: "App", desc: "How often Dispatch fetches, and starting with your Mac.",
+      cards: (s) => [card("Refresh", refreshRows(s)), card("Start-up", startRows(s))] },
+    { id: "appearance", icon: "◐", svg: "palette", title: "Appearance", group: "App", desc: "The window's glass, its colours and its fonts.",
+      cards: (s) => [card("Window", lookRows(s)), card("Fonts", fontRows(s))] },
+    { id: "menubar", icon: "▭", svg: "panel-left", title: "Menu bar", group: "App", desc: "The icon, its menu, the global shortcut and the SketchyBar pill.",
+      cards: (s) => [card("Menu bar", menuBarRows(s)), card("SketchyBar", barRows(s))] },
+    { id: "notifications", icon: "◔", svg: "bell", title: "Notifications", group: "App", desc: "One summary notification per refresh for what you follow.",
+      cards: (s) => [card("Following", authorRows(s))] },
+    { id: "reading", icon: "¶", svg: "book-open", title: "Reading", group: "Reading", desc: "What the lists show, Read later and Stats.",
+      cards: (s) => [card("Lists", readingRows(s)), card("Stats", statsRows(s))] },
+    { id: "news", icon: "▤", svg: "newspaper", title: "News", group: "Reading", desc: "Words and sources you don't want to see.",
+      cards: () => [card("Muted", newsRows())] },
+    { id: "workflow", icon: "✎", svg: "pencil", title: "Research workflow", group: "Reading", desc: "The .bib file, PDFs, notes, Zotero and deadlines.",
+      cards: (s) => [card("Files", workflowRows(s)), card("Zotero", zoteroRows(s)), card("Discovery", discoveryRows(s))] },
+    { id: "sync", icon: "⟳", svg: "refresh-cw", title: "Sync", group: "Data", desc: "Your topics, saved papers and notes on each of your Macs.",
+      cards: (s) => [card("iCloud", syncRows(s))] },
+    { id: "links", icon: "⌁", svg: "link", title: "Links", group: "Data", desc: "dispatch:// links open Dispatch from Raycast, Shortcuts, SketchyBar, a note or Terminal. A paper's own link is in its preview.",
+      cards: () => [card("Links", linkRows())] },
+    { id: "data", icon: "▦", svg: "archive", title: "Data", group: "Data", desc: "Storage, backups, data health and the data folder.",
+      cards: (s) => [card("Storage", storageRows(s)), card("Backups", backupRows().slice(0, 1)), card("Health", healthRows()),
+        card("Danger zone", dangerRows(s))?.map((n, i) => { if (i === 1) n.classList.add("danger-zone"); return n; })] },
+  ];
+
+  // ---- the page: nav, head with search, content ----
+
+  let shell = null; // { nav, title, desc, search, content, body }
+  function buildShell() {
+    const input = el("input", { class: "field", type: "search", spellcheck: "false", autocomplete: "off",
+      placeholder: "Search settings", "aria-label": "Search settings (/)" });
+    input.addEventListener("input", () => { query = input.value; drawContent(); });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (input.value) { input.value = ""; query = ""; drawContent(); } else input.blur(); }
+    });
+    const nav = el("nav", { class: "settings-nav", "aria-label": "Settings pages" });
+    nav.addEventListener("keydown", (e) => {
+      const rows = [...nav.querySelectorAll(".row")];
+      const at = rows.indexOf(document.activeElement);
+      if (at < 0) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault(); e.stopPropagation();
+        rows[(at + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length].focus();
+      } else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); rows[at].click(); }
+    });
+    const title = el("h1");
+    const desc = el("p", { class: "settings-desc" });
+    const content = el("div", { class: "settings-content" });
+    const body = el("div", { class: "settings-body" }, el("div", { class: "settings-page" },
+      el("div", { class: "settings-head" }, title,
+        el("div", { class: "search settings-search" }, el("span", { class: "icon", text: "⌕" }), input, el("span", { class: "kbd", text: "/" }))),
+      desc, content));
+    shell = { nav, title, desc, search: input, content, body };
+    $("settings").replaceChildren(nav, body);
+  }
+
+  function drawNav() {
+    let group = null;
+    const kids = [];
+    let list = null;
+    for (const p of PAGES) {
+      if (p.group !== group) {
+        group = p.group;
+        kids.push(el("div", { class: "group-label", text: group }));
+        list = el("div", { class: "list" });
+        kids.push(list);
+      }
+      const on = !query && p.id === page;
+      list.append(el("div", { class: "row" + (on ? " is-current" : ""), role: "button", tabindex: "0", title: p.title,
+        "aria-selected": String(on), "aria-current": on ? "page" : null,
+        onclick: () => show(p.id) },
+      el("span", { class: "row-icon", "aria-hidden": "true", "data-icon": p.svg || "settings", "data-size": "16" }), el("span", { class: "row-title", text: p.title })));
+    }
+    shell.nav.replaceChildren(...kids);
+  }
+
+  const words = (n) => n.textContent.toLowerCase();
+  function drawContent() {
+    const s = view.settings;
+    const q = query.trim().toLowerCase();
+    const top = shell.body.scrollTop;
+    drawNav();
+    if (!q) {
+      const p = PAGES.find((x) => x.id === page) || PAGES[0];
+      shell.title.textContent = p.title;
+      shell.desc.textContent = p.desc;
+      const extra = p.id === "data" ? [el("p", { class: "settings-about" },
+        `Everything stays on this Mac: Dispatch only contacts the feeds you follow, arXiv, doi.org when you copy a citation, `
+        + "and Zotero or Semantic Scholar if you connected them. Network log (above) lists every host it contacted this week. No accounts, no tracking.")] : [];
+      shell.content.replaceChildren(...p.cards(s).flat().filter(Boolean), ...extra, statusLine());
+      shell.body.scrollTop = top;
+      return;
+    }
+    // Search: every page's rows whose title or help has the words, under their page's name.
+    shell.title.textContent = "Search";
+    shell.desc.textContent = `Settings on every page that mention “${query.trim()}”.`;
+    const out = [];
+    for (const p of PAGES) {
+      const found = [];
+      for (const part of p.cards(s).flat().filter(Boolean)) {
+        if (!part.classList.contains("card")) { found.push(part); continue; }
+        let hit = false;
+        let keep = false;
+        for (const child of [...part.children]) {
+          if (child.classList.contains("setting")) { keep = words(child).includes(q); hit ||= keep; }
+          child.hidden = !keep;
+        }
+        if (hit) found.push(part); else found.pop(); // drop the card and its title
+      }
+      if (found.length) out.push(el("div", { class: "settings-results-page" }, p.title), ...found);
+    }
+    shell.content.replaceChildren(...(out.length ? out : [el("div", { class: "empty" },
+      el("div", { class: "empty-title", text: `No setting mentions “${query.trim()}”` }),
+      el("div", { class: "empty-body", text: "Search looks at each setting's name and help text. Try a shorter word, or look through the pages on the left." }),
+      el("button", { class: "btn", onclick: () => { shell.search.value = ""; query = ""; drawContent(); shell.search.focus(); } }, "Clear Search"))]), statusLine());
+  }
+
+  function statusLine() {
+    return el("div", { class: "settings-status" },
+      el("span", { class: "path" }, el("span", { class: "path-head", text: `${view.data_dir}/` }), el("span", { class: "path-tail", text: "settings.json" })),
+      el("span", { text: `Dispatch ${view.version}` }));
+  }
+
+  function draw() {
+    if (!view) { $("settings").replaceChildren(); shell = null; return; }
+    closeFontMenu(true);
+    if (!shell || !shell.nav.isConnected) buildShell();
+    drawContent();
+  }
+
+  function show(id) {
+    page = id;
+    if (query) { query = ""; if (shell) shell.search.value = ""; }
+    draw();
+    if (shell) shell.body.scrollTop = 0;
   }
 
   D.settingsView = {
@@ -704,6 +1039,9 @@
     backupNow,
     copy,
     readingLog,
+    show,
+    undo,
+    focusSearch() { if (!shell) draw(); shell?.search.focus(); shell?.search.select(); },
     async exportsChanged() {
       if (S.view !== "settings") return;
       exports = await invoke("export_status").catch(() => ({}));
